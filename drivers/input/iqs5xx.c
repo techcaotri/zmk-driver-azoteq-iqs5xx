@@ -120,10 +120,16 @@ static void iqs5xx_work_handler(struct k_work *work) {
 
     bool tp_movement = (sys_info_1 & IQS5XX_TP_MOVEMENT) != 0;
     bool scroll = (gesture_events_1 & IQS5XX_SCROLL) != 0;
+    bool zoom = (gesture_events_1 & IQS5XX_ZOOM) != 0;
     if (!scroll) {
         // Clear accumulators if we're not actively scrolling.
         data->scroll_x_acc = 0;
         data->scroll_y_acc = 0;
+    }
+    if (!zoom && data->zoom_active) {
+        // Pinch-zoom just ended: release the held button-5 (Ctrl) modifier.
+        input_report_key(dev, INPUT_BTN_4, 0, true, K_FOREVER);
+        data->zoom_active = false;
     }
 
     uint16_t button_code;
@@ -139,8 +145,8 @@ static void iqs5xx_work_handler(struct k_work *work) {
     bool hold_became_active = (gesture_events_0 & IQS5XX_PRESS_AND_HOLD) && !data->active_hold;
     bool hold_released = !(gesture_events_0 & IQS5XX_PRESS_AND_HOLD) && data->active_hold;
 
-    int16_t rel_x, rel_y;
-    if (tp_movement || scroll) {
+    int16_t rel_x = 0, rel_y = 0;
+    if (tp_movement || scroll || zoom) {
         ret = iqs5xx_read_reg16(dev, IQS5XX_REL_X, (uint16_t *)&rel_x);
         if (ret < 0) {
             LOG_ERR("Failed to read relative X: %d", ret);
@@ -176,6 +182,27 @@ static void iqs5xx_work_handler(struct k_work *work) {
 
         // Schedule release after 100ms.
         k_work_schedule(&data->button_release_work, K_MSEC(100));
+    } else if (zoom) {
+        // Pinch-zoom: hold mouse button 5 (host maps it to Left-Ctrl) and emit
+        // wheel steps from the zoom delta -> Ctrl + scroll = zoom in/out.
+        if (!data->zoom_active) {
+            input_report_key(dev, INPUT_BTN_4, 1, false, K_FOREVER);
+            data->zoom_active = true;
+        }
+
+        // The IQS5xx reports the zoom delta (change in finger separation) in the
+        // RelativeX register while ZOOM is active. Verify via logging (guide 9.2);
+        // if it lives elsewhere on your part, read that register instead.
+        const int16_t ZOOM_DIV = 8;   // tune: larger = slower zoom
+        int16_t step = 0;
+        if (rel_x >= ZOOM_DIV) {
+            step = 1;    // zoom in  (Ctrl + wheel up)
+        } else if (rel_x <= -ZOOM_DIV) {
+            step = -1;   // zoom out (Ctrl + wheel down)
+        }
+
+        input_report_rel(dev, INPUT_REL_WHEEL, step, true, K_FOREVER);
+        goto end_comm;
     } else if (scroll) {
         // TODO: Expose this divisor.
         int16_t scroll_div = 32;
@@ -290,6 +317,7 @@ static int iqs5xx_setup_device(const struct device *dev) {
     uint8_t two_finger_gestures = 0;
     two_finger_gestures |= config->two_finger_tap ? IQS5XX_TWO_FINGER_TAP : 0;
     two_finger_gestures |= config->scroll ? IQS5XX_SCROLL : 0;
+    two_finger_gestures |= config->zoom ? IQS5XX_ZOOM : 0;
     // Configure multi finger gestures.
     ret = iqs5xx_write_reg8(dev, IQS5XX_MULTI_FINGER_GESTURES_CONF, two_finger_gestures);
     if (ret < 0) {
@@ -410,6 +438,7 @@ static int iqs5xx_init(const struct device *dev) {
         .one_finger_tap = DT_INST_PROP(n, one_finger_tap),                                         \
         .press_and_hold = DT_INST_PROP(n, press_and_hold),                                         \
         .two_finger_tap = DT_INST_PROP(n, two_finger_tap),                                         \
+        .zoom = DT_INST_PROP(n, zoom),                                                             \
         .scroll = DT_INST_PROP(n, scroll),                                                         \
         .natural_scroll_x = DT_INST_PROP(n, natural_scroll_x),                                     \
         .natural_scroll_y = DT_INST_PROP(n, natural_scroll_y),                                     \

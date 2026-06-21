@@ -120,6 +120,7 @@ struct iqs5xx_config {
     bool one_finger_tap;
     bool press_and_hold;
     bool two_finger_tap;
+    bool zoom;            // enable on-chip two-finger zoom (pinch) gesture
     uint16_t press_and_hold_time;
 
     // Scrolling configuration.
@@ -150,4 +151,6 @@ struct iqs5xx_data {
     // Scroll accumulators.
     int16_t scroll_x_acc;
     int16_t scroll_y_acc;
+    // Zoom: button-5 modifier currently held while pinch-zoom is active.
+    bool zoom_active;
 };

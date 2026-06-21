@@ -23,7 +23,15 @@ properties:
   two-finger-tap:
     type: boolean
     description: "Register two finger tap gestures and report them as a right click"
-  
+
+  zoom:
+    type: boolean
+    description: |
+      Enable the on-chip two-finger zoom (pinch) gesture. While active the driver
+      holds mouse button 5 (INPUT_BTN_4) and emits wheel steps from the zoom
+      delta, so a host that maps button 5 -> Ctrl turns pinch into Ctrl+scroll
+      (zoom in/out).
+
   scroll:
     type: boolean
     description: "Register and report scroll gestures, both vertical and horizontal scroll is supported"
