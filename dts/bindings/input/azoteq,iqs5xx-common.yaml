@@ -32,6 +32,18 @@ properties:
       delta, so a host that maps button 5 -> Ctrl turns pinch into Ctrl+scroll
       (zoom in/out).
 
+  three-finger-swipe:
+    type: boolean
+    description: |
+      Enable driver-side three-finger swipe-up detection (the chip has no native
+      3-finger gesture). When 3 fingers move up past the threshold, the driver
+      pulses mouse button 4 (INPUT_BTN_3) once; map it host-side to launch an app.
+
+  three-finger-swipe-threshold:
+    type: int
+    default: 80
+    description: "Accumulated upward movement (sensor units) required to trigger the three-finger swipe."
+
   scroll:
     type: boolean
     description: "Register and report scroll gestures, both vertical and horizontal scroll is supported"

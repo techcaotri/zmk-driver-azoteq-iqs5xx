@@ -121,6 +121,8 @@ struct iqs5xx_config {
     bool press_and_hold;
     bool two_finger_tap;
     bool zoom;            // enable on-chip two-finger zoom (pinch) gesture
+    bool three_finger_swipe;              // enable driver-side 3-finger swipe-up
+    uint16_t three_finger_swipe_threshold; // accumulated units to trigger
     uint16_t press_and_hold_time;
 
     // Scrolling configuration.
@@ -153,4 +155,7 @@ struct iqs5xx_data {
     int16_t scroll_y_acc;
     // Zoom: button-5 modifier currently held while pinch-zoom is active.
     bool zoom_active;
+    // Three-finger swipe: accumulated vertical movement and one-shot latch.
+    int16_t swipe3_acc_y;
+    bool swipe3_latched;
 };

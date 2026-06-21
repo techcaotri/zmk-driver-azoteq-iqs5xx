@@ -110,6 +110,14 @@ static void iqs5xx_work_handler(struct k_work *work) {
         goto end_comm;
     }
 
+    // Read the finger count up front so the 3-finger swipe logic below can use
+    // it before the if/else chain.
+    ret = iqs5xx_read_reg8(dev, IQS5XX_NUM_FINGERS, &num_fingers);
+    if (ret < 0) {
+        LOG_ERR("Failed to read number of fingers: %d", ret);
+        goto end_comm;
+    }
+
     // Handle reset indication.
     if (sys_info_0 & IQS5XX_SHOW_RESET) {
         LOG_INF("Device reset detected");
@@ -130,6 +138,11 @@ static void iqs5xx_work_handler(struct k_work *work) {
         // Pinch-zoom just ended: release the held button-5 (Ctrl) modifier.
         input_report_key(dev, INPUT_BTN_4, 0, true, K_FOREVER);
         data->zoom_active = false;
+    }
+    if (num_fingers != 3) {
+        // Three-finger swipe ended (or never started): reset its accumulator/latch.
+        data->swipe3_acc_y = 0;
+        data->swipe3_latched = false;
     }
 
     uint16_t button_code;
@@ -235,13 +248,23 @@ static void iqs5xx_work_handler(struct k_work *work) {
 
             goto end_comm;
         }
-    } else if (tp_movement) {
-        ret = iqs5xx_read_reg8(dev, IQS5XX_NUM_FINGERS, &num_fingers);
-        if (ret < 0) {
-            LOG_ERR("Failed to read number of fingers: %d", ret);
-            goto end_comm;
-        }
+    } else if (config->three_finger_swipe && num_fingers == 3) {
+        // No native 3-finger gesture: accumulate vertical movement ourselves and
+        // pulse mouse button 4 once when it crosses the threshold upward. Placed
+        // before tp_movement so a 3-finger drag does not also move the cursor.
+        // rel_y sign for "up" follows orientation (switch-xy + listener
+        // transforms): upward is typically negative. Flip if needed (guide 9.3).
+        data->swipe3_acc_y += rel_y;
 
+        if (!data->swipe3_latched &&
+            data->swipe3_acc_y <= -(int16_t)config->three_finger_swipe_threshold) {
+            // Pulse mouse button 4: press + release in one report cycle.
+            input_report_key(dev, INPUT_BTN_3, 1, false, K_FOREVER);
+            input_report_key(dev, INPUT_BTN_3, 0, true, K_FOREVER);
+            data->swipe3_latched = true;
+        }
+        goto end_comm;
+    } else if (tp_movement) {
         if (rel_x != 0 || rel_y != 0) {
             input_report_rel(dev, INPUT_REL_X, rel_x, false, K_FOREVER);
             input_report_rel(dev, INPUT_REL_Y, rel_y, true, K_FOREVER);
@@ -439,6 +462,8 @@ static int iqs5xx_init(const struct device *dev) {
         .press_and_hold = DT_INST_PROP(n, press_and_hold),                                         \
         .two_finger_tap = DT_INST_PROP(n, two_finger_tap),                                         \
         .zoom = DT_INST_PROP(n, zoom),                                                             \
+        .three_finger_swipe = DT_INST_PROP(n, three_finger_swipe),                                 \
+        .three_finger_swipe_threshold = DT_INST_PROP(n, three_finger_swipe_threshold),             \
         .scroll = DT_INST_PROP(n, scroll),                                                         \
         .natural_scroll_x = DT_INST_PROP(n, natural_scroll_x),                                     \
         .natural_scroll_y = DT_INST_PROP(n, natural_scroll_y),                                     \
