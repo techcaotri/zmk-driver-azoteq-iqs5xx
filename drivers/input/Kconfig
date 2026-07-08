@@ -17,4 +17,15 @@ config INPUT_AZOTEQ_IQS5XX_INIT_PRIORITY
       Driver initialization priority for the IQS5xx driver.
       Lower values initialize earlier.
 
+config INPUT_AZOTEQ_IQS5XX_NATURAL_SCROLL
+    bool "Natural (content-follows-finger) two-finger scrolling"
+    default y
+    help
+      Master build-time toggle for two-finger scroll direction. When y (the
+      default) scrolling is natural: content tracks the finger, matching the
+      node's natural-scroll-x/-y baseline. Set =n to build classic / "reverse"
+      scrolling (the driver inverts both scroll axes on top of the DT baseline).
+      This lives in the driver (not devicetree) because Zephyr processes the
+      devicetree before Kconfig, so a .dts cannot read CONFIG_* symbols.
+
 endif # INPUT_AZOTEQ_IQS5XX
