@@ -276,11 +276,25 @@ end_comm:
     iqs5xx_end_comm_window(dev);
 }
 
+// Dedicated, low-priority work queue for the touchpad's blocking I2C reads. During hard
+// finger movement, RDY fires during every read cycle, so the read work re-queues itself
+// back-to-back. On the shared system work queue that monopolizes it and starves the BLE
+// peripheral's connection-cleanup + advertising work -> the just-dropped connection object
+// never frees, advertising can't (re)start, and the split fails to reconnect (intermittent,
+// only under heavy touchpad load). A separate preemptible-priority queue keeps the system
+// queue free for BLE. (Pairs with the -EINVAL advertising retry in split/bluetooth/
+// peripheral.c, which handles the transient advertise-before-cleanup race.)
+#define IQS5XX_WORKQ_STACK_SIZE 2048
+#define IQS5XX_WORKQ_PRIORITY 10
+K_THREAD_STACK_DEFINE(iqs5xx_workq_stack, IQS5XX_WORKQ_STACK_SIZE);
+static struct k_work_q iqs5xx_workq;
+static bool iqs5xx_workq_started;
+
 static void iqs5xx_rdy_handler(const struct device *port, struct gpio_callback *cb,
                                gpio_port_pins_t pins) {
     struct iqs5xx_data *data = CONTAINER_OF(cb, struct iqs5xx_data, rdy_cb);
 
-    k_work_submit(&data->work);
+    k_work_submit_to_queue(&iqs5xx_workq, &data->work);
 }
 
 static int iqs5xx_setup_device(const struct device *dev) {
@@ -389,6 +403,14 @@ static int iqs5xx_init(const struct device *dev) {
     data->dev = dev;
     k_work_init(&data->work, iqs5xx_work_handler);
     k_work_init_delayable(&data->button_release_work, iqs5xx_button_release_work_handler);
+
+    // Start the dedicated touchpad work queue once (shared across instances) so its blocking
+    // I2C reads never monopolize the system queue and starve BLE split reconnection.
+    if (!iqs5xx_workq_started) {
+        k_work_queue_start(&iqs5xx_workq, iqs5xx_workq_stack,
+                           K_THREAD_STACK_SIZEOF(iqs5xx_workq_stack), IQS5XX_WORKQ_PRIORITY, NULL);
+        iqs5xx_workq_started = true;
+    }
 
     // Configure reset GPIO if available.
     if (config->reset_gpio.port) {
