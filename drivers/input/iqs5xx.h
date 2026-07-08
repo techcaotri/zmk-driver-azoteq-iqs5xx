@@ -138,6 +138,14 @@ struct iqs5xx_config {
     uint8_t scroll_accel_shift;
     uint8_t scroll_ema_shift;
 
+    // Scroll inertia (fling): coast decaying wheel detents after a fast lift-off.
+    bool inertia;
+    uint16_t fling_min;       // min |vy_ema| at lift to start a coast
+    uint16_t fling_stop;      // stop when |fling_vy| (Q8 detents/tick) drops below this
+    uint16_t fling_decay_num; // per-tick velocity decay = num/den (e.g. 240/256)
+    uint16_t fling_decay_den;
+    uint16_t fling_tick_ms;   // coast timer period (ms)
+
     // Axes configuration.
     bool switch_xy;
     bool flip_x;
@@ -166,6 +174,13 @@ struct iqs5xx_data {
     // |rel| for immediate response).
     int16_t vx_ema;
     int16_t vy_ema;
+    // Scroll inertia (fling) state. Touched only on the iqs5xx_workq thread, so the
+    // RDY read work and the momentum timer never race on it (same single-thread queue).
+    struct k_work_delayable momentum_work;
+    bool scroll_active;  // edge latch: was a scroll active on the previous cycle
+    bool fling_active;   // a coast is currently scheduled
+    int32_t fling_vy;    // coast velocity, Q8 detents/tick, signed (coast direction)
+    int32_t fling_acc_y; // Q8 detent accumulator toward the next whole wheel step
     // Zoom: button-5 modifier currently held while pinch-zoom is active.
     bool zoom_active;
     // Three-finger swipe: accumulated vertical movement and one-shot latch.

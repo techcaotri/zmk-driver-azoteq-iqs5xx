@@ -88,6 +88,40 @@ properties:
     default: 2
     description: "EMA smoothing shift for the scroll-velocity estimate used to seed inertia (alpha = 1 >> shift)."
 
+  # --- Scroll inertia (momentum "fling") -------------------------------------
+  # On lift-off from a fast scroll the driver keeps emitting decaying wheel
+  # detents from a timer, so content "coasts" like a precision touchpad. The
+  # timer runs on the touchpad's dedicated work queue (no I2C, no BLE contention)
+  # and is cancelled the instant a finger touches again (tap-to-stop / new gesture).
+  scroll-inertia:
+    type: boolean
+    description: "Enable momentum coasting after a fast two-finger scroll lift-off."
+
+  fling-min:
+    type: int
+    default: 6
+    description: "Minimum lift-off velocity (|vy_ema|, sensor units/cycle) required to start a coast."
+
+  fling-stop:
+    type: int
+    default: 96
+    description: "Coast ends when |velocity| (Q8 detents/tick) falls below this (96 = 0.375 detent/tick)."
+
+  fling-decay-num:
+    type: int
+    default: 240
+    description: "Per-tick velocity decay numerator. Coast velocity *= num/den each tick."
+
+  fling-decay-den:
+    type: int
+    default: 256
+    description: "Per-tick velocity decay denominator. 240/256 @16ms ~= 250ms time constant (~1s visible coast)."
+
+  fling-tick-ms:
+    type: int
+    default: 16
+    description: "Coast timer period in ms. Keep >= the BLE connection interval to avoid bunched split reports."
+
   switch-xy:
     type: boolean
     description: "Flip x and y axes"

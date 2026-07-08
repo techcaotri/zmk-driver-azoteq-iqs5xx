@@ -78,6 +78,106 @@ static void iqs5xx_button_release_work_handler(struct k_work *work) {
     }
 }
 
+// Dedicated, low-priority work queue for the touchpad's blocking I2C reads. During hard
+// finger movement, RDY fires during every read cycle, so the read work re-queues itself
+// back-to-back. On the shared system work queue that monopolizes it and starves the BLE
+// peripheral's connection-cleanup + advertising work -> the just-dropped connection object
+// never frees, advertising can't (re)start, and the split fails to reconnect (intermittent,
+// only under heavy touchpad load). A separate preemptible-priority queue keeps the system
+// queue free for BLE. (Pairs with the -EINVAL advertising retry in split/bluetooth/
+// peripheral.c, which handles the transient advertise-before-cleanup race.)
+//
+// The scroll-inertia momentum timer (below) also runs on this queue, so it and the RDY
+// read work are serialized on one thread -> no locking is needed on the fling_* state.
+#define IQS5XX_WORKQ_STACK_SIZE 2048
+#define IQS5XX_WORKQ_PRIORITY 10
+K_THREAD_STACK_DEFINE(iqs5xx_workq_stack, IQS5XX_WORKQ_STACK_SIZE);
+static struct k_work_q iqs5xx_workq;
+static bool iqs5xx_workq_started;
+
+// --- Scroll inertia (fling) --------------------------------------------------
+// After a fast two-finger scroll lifts off, keep emitting decaying wheel detents
+// from a timer so content "coasts" like a precision touchpad. The handler does NO
+// I2C and never touches the comm window -- it only reports relative wheel events.
+
+static void iqs5xx_cancel_fling(struct iqs5xx_data *data) {
+    if (data->fling_active) {
+        k_work_cancel_delayable(&data->momentum_work);
+        data->fling_active = false;
+        data->fling_vy = 0;
+        data->fling_acc_y = 0;
+    }
+}
+
+static void iqs5xx_momentum_work_handler(struct k_work *work) {
+    struct k_work_delayable *dwork = k_work_delayable_from_work(work);
+    struct iqs5xx_data *data = CONTAINER_OF(dwork, struct iqs5xx_data, momentum_work);
+    const struct device *dev = data->dev;
+    const struct iqs5xx_config *config = dev->config;
+
+    if (!data->fling_active) {
+        return;
+    }
+
+    // Decay the coasting velocity (Q8 detents/tick). Integer divide truncates
+    // toward zero, which only shortens the tail slightly -- harmless.
+    data->fling_vy =
+        (data->fling_vy * (int32_t)config->fling_decay_num) / (int32_t)config->fling_decay_den;
+
+    int32_t vmag = data->fling_vy < 0 ? -data->fling_vy : data->fling_vy;
+    if (vmag < (int32_t)config->fling_stop) {
+        // Too slow to matter: stop coasting (no reschedule).
+        data->fling_active = false;
+        data->fling_vy = 0;
+        data->fling_acc_y = 0;
+        return;
+    }
+
+    // Accumulate Q8 detents and emit whole steps. Division truncates toward zero so
+    // the remainder keeps the correct sign for both scroll directions.
+    data->fling_acc_y += data->fling_vy;
+    int32_t steps = data->fling_acc_y / 256;
+    if (steps != 0) {
+        data->fling_acc_y -= steps * 256;
+        input_report_rel(dev, INPUT_REL_WHEEL, (int)steps, true, K_FOREVER);
+    }
+
+    k_work_schedule_for_queue(&iqs5xx_workq, &data->momentum_work, K_MSEC(config->fling_tick_ms));
+}
+
+// Seed a coast from the scroll-lift velocity. Reproduces the *accelerated* detent
+// rate the finger had at lift (reusing the same eff_div curve as active scroll), so
+// there is no speed discontinuity between the drag and the coast.
+static void iqs5xx_maybe_start_fling(const struct device *dev) {
+    const struct iqs5xx_config *config = dev->config;
+    struct iqs5xx_data *data = dev->data;
+
+    if (!config->inertia) {
+        return;
+    }
+
+    int16_t v = data->vy_ema; // signed post-flip velocity
+    int16_t vmag = v < 0 ? -v : v;
+    if (vmag < (int16_t)config->fling_min) {
+        return; // lifted too slowly: no coast
+    }
+
+    int16_t eff_div = (int16_t)config->scroll_base_div -
+                      (int16_t)(((uint32_t)config->scroll_accel_k * vmag) >> config->scroll_accel_shift);
+    if (eff_div < (int16_t)config->scroll_min_div) {
+        eff_div = (int16_t)config->scroll_min_div;
+    }
+    if (eff_div < 1) {
+        eff_div = 1;
+    }
+
+    // Q8 detents per tick = (v / eff_div) << 8, sign preserved.
+    data->fling_vy = ((int32_t)v << 8) / eff_div;
+    data->fling_acc_y = 0;
+    data->fling_active = true;
+    k_work_schedule_for_queue(&iqs5xx_workq, &data->momentum_work, K_MSEC(config->fling_tick_ms));
+}
+
 static void iqs5xx_work_handler(struct k_work *work) {
     struct iqs5xx_data *data = CONTAINER_OF(work, struct iqs5xx_data, work);
     const struct device *dev = data->dev;
@@ -129,8 +229,26 @@ static void iqs5xx_work_handler(struct k_work *work) {
     bool tp_movement = (sys_info_1 & IQS5XX_TP_MOVEMENT) != 0;
     bool scroll = (gesture_events_1 & IQS5XX_SCROLL) != 0;
     bool zoom = (gesture_events_1 & IQS5XX_ZOOM) != 0;
-    if (!scroll) {
-        // Clear accumulators and velocity estimate if we're not actively scrolling.
+    // A coasting fling is interrupted by any genuine finger contact: a new gesture
+    // taking over, or a deliberate tap-to-stop. num_fingers can read 0 on a
+    // release-time gesture event, so also treat taps/holds/movement as contact.
+    bool finger_contact = (num_fingers > 0) || tp_movement || zoom ||
+                          (gesture_events_0 & (IQS5XX_SINGLE_TAP | IQS5XX_PRESS_AND_HOLD)) ||
+                          (gesture_events_1 & IQS5XX_TWO_FINGER_TAP);
+    if (data->fling_active && finger_contact) {
+        iqs5xx_cancel_fling(data);
+    }
+
+    if (scroll) {
+        data->scroll_active = true;
+    } else {
+        if (data->scroll_active) {
+            // Falling edge: a scroll just ended. Seed inertia from the lift-off
+            // velocity while vy_ema still holds it (cleared just below).
+            data->scroll_active = false;
+            iqs5xx_maybe_start_fling(dev);
+        }
+        // Clear accumulators and velocity estimate when not actively scrolling.
         data->scroll_x_acc = 0;
         data->scroll_y_acc = 0;
         data->vx_ema = 0;
@@ -305,20 +423,6 @@ end_comm:
     iqs5xx_end_comm_window(dev);
 }
 
-// Dedicated, low-priority work queue for the touchpad's blocking I2C reads. During hard
-// finger movement, RDY fires during every read cycle, so the read work re-queues itself
-// back-to-back. On the shared system work queue that monopolizes it and starves the BLE
-// peripheral's connection-cleanup + advertising work -> the just-dropped connection object
-// never frees, advertising can't (re)start, and the split fails to reconnect (intermittent,
-// only under heavy touchpad load). A separate preemptible-priority queue keeps the system
-// queue free for BLE. (Pairs with the -EINVAL advertising retry in split/bluetooth/
-// peripheral.c, which handles the transient advertise-before-cleanup race.)
-#define IQS5XX_WORKQ_STACK_SIZE 2048
-#define IQS5XX_WORKQ_PRIORITY 10
-K_THREAD_STACK_DEFINE(iqs5xx_workq_stack, IQS5XX_WORKQ_STACK_SIZE);
-static struct k_work_q iqs5xx_workq;
-static bool iqs5xx_workq_started;
-
 static void iqs5xx_rdy_handler(const struct device *port, struct gpio_callback *cb,
                                gpio_port_pins_t pins) {
     struct iqs5xx_data *data = CONTAINER_OF(cb, struct iqs5xx_data, rdy_cb);
@@ -432,6 +536,7 @@ static int iqs5xx_init(const struct device *dev) {
     data->dev = dev;
     k_work_init(&data->work, iqs5xx_work_handler);
     k_work_init_delayable(&data->button_release_work, iqs5xx_button_release_work_handler);
+    k_work_init_delayable(&data->momentum_work, iqs5xx_momentum_work_handler);
 
     // Start the dedicated touchpad work queue once (shared across instances) so its blocking
     // I2C reads never monopolize the system queue and starve BLE split reconnection.
@@ -523,6 +628,12 @@ static int iqs5xx_init(const struct device *dev) {
         .scroll_accel_k = DT_INST_PROP_OR(n, scroll_accel_k, 72),                                  \
         .scroll_accel_shift = DT_INST_PROP_OR(n, scroll_accel_shift, 8),                           \
         .scroll_ema_shift = DT_INST_PROP_OR(n, scroll_ema_shift, 2),                               \
+        .inertia = DT_INST_PROP(n, scroll_inertia),                                                \
+        .fling_min = DT_INST_PROP_OR(n, fling_min, 6),                                             \
+        .fling_stop = DT_INST_PROP_OR(n, fling_stop, 96),                                          \
+        .fling_decay_num = DT_INST_PROP_OR(n, fling_decay_num, 240),                               \
+        .fling_decay_den = DT_INST_PROP_OR(n, fling_decay_den, 256),                               \
+        .fling_tick_ms = DT_INST_PROP_OR(n, fling_tick_ms, 16),                                    \
         .press_and_hold_time = DT_INST_PROP_OR(n, press_and_hold_time, 250),                       \
         .switch_xy = DT_INST_PROP(n, switch_xy),                                                   \
         .flip_x = DT_INST_PROP(n, flip_x),                                                         \
