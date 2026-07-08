@@ -130,6 +130,14 @@ struct iqs5xx_config {
     bool natural_scroll_x;
     bool natural_scroll_y;
 
+    // Scroll acceleration (velocity-lowered divisor). Defaults reproduce the old
+    // linear feel at rest: eff_div == scroll_base_div when |rel| is 0.
+    uint16_t scroll_base_div;
+    uint16_t scroll_min_div;
+    uint16_t scroll_accel_k;
+    uint8_t scroll_accel_shift;
+    uint8_t scroll_ema_shift;
+
     // Axes configuration.
     bool switch_xy;
     bool flip_x;
@@ -153,6 +161,11 @@ struct iqs5xx_data {
     // Scroll accumulators.
     int16_t scroll_x_acc;
     int16_t scroll_y_acc;
+    // Signed post-flip scroll-velocity EMA (sensor units / cycle). Feeds inertia
+    // seeding; magnitude is not used for the accel divisor (that uses instantaneous
+    // |rel| for immediate response).
+    int16_t vx_ema;
+    int16_t vy_ema;
     // Zoom: button-5 modifier currently held while pinch-zoom is active.
     bool zoom_active;
     // Three-finger swipe: accumulated vertical movement and one-shot latch.

@@ -130,9 +130,11 @@ static void iqs5xx_work_handler(struct k_work *work) {
     bool scroll = (gesture_events_1 & IQS5XX_SCROLL) != 0;
     bool zoom = (gesture_events_1 & IQS5XX_ZOOM) != 0;
     if (!scroll) {
-        // Clear accumulators if we're not actively scrolling.
+        // Clear accumulators and velocity estimate if we're not actively scrolling.
         data->scroll_x_acc = 0;
         data->scroll_y_acc = 0;
+        data->vx_ema = 0;
+        data->vy_ema = 0;
     }
     if (!zoom && data->zoom_active) {
         // Pinch-zoom just ended: release the held button-5 (Ctrl) modifier.
@@ -217,21 +219,39 @@ static void iqs5xx_work_handler(struct k_work *work) {
         input_report_rel(dev, INPUT_REL_WHEEL, step, true, K_FOREVER);
         goto end_comm;
     } else if (scroll) {
-        // TODO: Expose this divisor.
-        int16_t scroll_div = 32;
+        // Two-finger scroll with velocity-based acceleration. The effective divisor
+        // shrinks as instantaneous finger speed (|rel|) rises, so a slow drag keeps
+        // the old fine feel while a fast flick emits many more detents. At |rel| == 0
+        // eff_div == base_div, i.e. identical to the old linear behaviour. All knobs
+        // are DT props (see azoteq,iqs5xx-common.yaml).
+        const int16_t base_div = config->scroll_base_div;
+        const int16_t min_div = config->scroll_min_div;
+        const uint16_t accel_k = config->scroll_accel_k;
+        const uint8_t accel_shift = config->scroll_accel_shift;
+        const uint8_t ema_shift = config->scroll_ema_shift;
 
         // Only one scrolling direction is valid at a time.
         // End the communication right after reporting the movement.
         if (rel_x != 0) {
-            // By default the x axis is already "natural".
+            // By default the x axis is already "natural". Flip first so the EMA and
+            // accumulator track the direction content actually moves.
             if (!config->natural_scroll_x) {
                 rel_x *= -1;
             }
+            data->vx_ema += (rel_x - data->vx_ema) >> ema_shift;
+            int16_t inst = rel_x < 0 ? -rel_x : rel_x;
+            int16_t eff_div = base_div - (int16_t)(((uint32_t)accel_k * inst) >> accel_shift);
+            if (eff_div < min_div) {
+                eff_div = min_div;
+            }
+            if (eff_div < 1) {
+                eff_div = 1;
+            }
             data->scroll_x_acc += rel_x;
-            if (abs(data->scroll_x_acc) >= scroll_div) {
-                input_report_rel(dev, INPUT_REL_HWHEEL, data->scroll_x_acc / scroll_div, true,
+            if (abs(data->scroll_x_acc) >= eff_div) {
+                input_report_rel(dev, INPUT_REL_HWHEEL, data->scroll_x_acc / eff_div, true,
                                 K_FOREVER);
-                data->scroll_x_acc %= scroll_div;
+                data->scroll_x_acc %= eff_div;
             }
             goto end_comm;
         }
@@ -239,11 +259,20 @@ static void iqs5xx_work_handler(struct k_work *work) {
             if (config->natural_scroll_y) {
                 rel_y *= -1;
             }
+            data->vy_ema += (rel_y - data->vy_ema) >> ema_shift;
+            int16_t inst = rel_y < 0 ? -rel_y : rel_y;
+            int16_t eff_div = base_div - (int16_t)(((uint32_t)accel_k * inst) >> accel_shift);
+            if (eff_div < min_div) {
+                eff_div = min_div;
+            }
+            if (eff_div < 1) {
+                eff_div = 1;
+            }
             data->scroll_y_acc += rel_y;
-            if (abs(data->scroll_y_acc) >= scroll_div) {
-                input_report_rel(dev, INPUT_REL_WHEEL, data->scroll_y_acc / scroll_div, true,
+            if (abs(data->scroll_y_acc) >= eff_div) {
+                input_report_rel(dev, INPUT_REL_WHEEL, data->scroll_y_acc / eff_div, true,
                                  K_FOREVER);
-                data->scroll_y_acc %= scroll_div;
+                data->scroll_y_acc %= eff_div;
             }
 
             goto end_comm;
@@ -489,6 +518,11 @@ static int iqs5xx_init(const struct device *dev) {
         .scroll = DT_INST_PROP(n, scroll),                                                         \
         .natural_scroll_x = DT_INST_PROP(n, natural_scroll_x),                                     \
         .natural_scroll_y = DT_INST_PROP(n, natural_scroll_y),                                     \
+        .scroll_base_div = DT_INST_PROP_OR(n, scroll_base_div, 32),                                \
+        .scroll_min_div = DT_INST_PROP_OR(n, scroll_min_div, 6),                                   \
+        .scroll_accel_k = DT_INST_PROP_OR(n, scroll_accel_k, 72),                                  \
+        .scroll_accel_shift = DT_INST_PROP_OR(n, scroll_accel_shift, 8),                           \
+        .scroll_ema_shift = DT_INST_PROP_OR(n, scroll_ema_shift, 2),                               \
         .press_and_hold_time = DT_INST_PROP_OR(n, press_and_hold_time, 250),                       \
         .switch_xy = DT_INST_PROP(n, switch_xy),                                                   \
         .flip_x = DT_INST_PROP(n, flip_x),                                                         \

@@ -56,6 +56,38 @@ properties:
     type: boolean
     description: "Whether content should track finger movement when scrolling on the y axis."
 
+  # --- Scroll acceleration (velocity-lowered divisor) ------------------------
+  # The effective divisor shrinks as finger speed rises, so a slow drag keeps the
+  # old fine feel while a fast flick emits many more detents ("accelerator").
+  # At zero velocity eff_div == scroll-base-div, i.e. identical to the old linear
+  # behaviour. Formula: eff_div = clamp(base - (accel_k * |rel|) >> accel_shift,
+  # min, base). Tune on hardware: the sensor's per-cycle |rel| scale is unknown a
+  # priori, so raise accel-k / lower min-div for stronger acceleration.
+  scroll-base-div:
+    type: int
+    default: 32
+    description: "Divisor at rest (sensor units per wheel detent). Larger = slower base scroll."
+
+  scroll-min-div:
+    type: int
+    default: 6
+    description: "Floor for the effective divisor at top finger speed. Caps the maximum acceleration (base/min)."
+
+  scroll-accel-k:
+    type: int
+    default: 72
+    description: "Acceleration gain (Q<accel-shift>). Higher = the divisor drops faster with speed."
+
+  scroll-accel-shift:
+    type: int
+    default: 8
+    description: "Fixed-point shift for scroll-accel-k. eff_div subtracts (accel_k * |rel|) >> accel_shift."
+
+  scroll-ema-shift:
+    type: int
+    default: 2
+    description: "EMA smoothing shift for the scroll-velocity estimate used to seed inertia (alpha = 1 >> shift)."
+
   switch-xy:
     type: boolean
     description: "Flip x and y axes"
