@@ -384,8 +384,10 @@ static void iqs5xx_work_handler(struct k_work *work) {
             if (!config->natural_scroll_x) {
                 rel_x *= -1;
             }
-            // Master build-time toggle (default natural): invert to classic/reverse.
-            if (!IS_ENABLED(CONFIG_INPUT_AZOTEQ_IQS5XX_NATURAL_SCROLL)) {
+            // Master scroll-direction toggle (default y = natural). On this hardware the
+            // natural-scroll-x/-y DT baseline lands on "classic", so enabling natural
+            // applies one more inversion; =n keeps the classic baseline.
+            if (IS_ENABLED(CONFIG_INPUT_AZOTEQ_IQS5XX_NATURAL_SCROLL)) {
                 rel_x *= -1;
             }
             data->vx_ema += (rel_x - data->vx_ema) >> ema_shift;
@@ -402,8 +404,10 @@ static void iqs5xx_work_handler(struct k_work *work) {
             if (config->natural_scroll_y) {
                 rel_y *= -1;
             }
-            // Master build-time toggle (default natural): invert to classic/reverse.
-            if (!IS_ENABLED(CONFIG_INPUT_AZOTEQ_IQS5XX_NATURAL_SCROLL)) {
+            // Master scroll-direction toggle (default y = natural). On this hardware the
+            // natural-scroll-x/-y DT baseline lands on "classic", so enabling natural
+            // applies one more inversion; =n keeps the classic baseline.
+            if (IS_ENABLED(CONFIG_INPUT_AZOTEQ_IQS5XX_NATURAL_SCROLL)) {
                 rel_y *= -1;
             }
             data->vy_ema += (rel_y - data->vy_ema) >> ema_shift;

@@ -22,10 +22,11 @@ config INPUT_AZOTEQ_IQS5XX_NATURAL_SCROLL
     default y
     help
       Master build-time toggle for two-finger scroll direction. When y (the
-      default) scrolling is natural: content tracks the finger, matching the
-      node's natural-scroll-x/-y baseline. Set =n to build classic / "reverse"
-      scrolling (the driver inverts both scroll axes on top of the DT baseline).
-      This lives in the driver (not devicetree) because Zephyr processes the
-      devicetree before Kconfig, so a .dts cannot read CONFIG_* symbols.
+      default) scrolling is natural: content tracks the finger. When n, classic
+      "reverse" scrolling. On this hardware the node's natural-scroll-x/-y props
+      land on "classic", so the driver applies one inversion when this is y and
+      leaves the baseline when it is n. This lives in the driver (not devicetree)
+      because Zephyr processes the devicetree before Kconfig, so a .dts cannot
+      read CONFIG_* symbols.
 
 endif # INPUT_AZOTEQ_IQS5XX
