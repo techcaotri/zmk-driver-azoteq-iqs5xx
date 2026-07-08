@@ -95,6 +95,32 @@ K_THREAD_STACK_DEFINE(iqs5xx_workq_stack, IQS5XX_WORKQ_STACK_SIZE);
 static struct k_work_q iqs5xx_workq;
 static bool iqs5xx_workq_started;
 
+// Clamp an emitted wheel/hwheel step to the HID int8 range. The ZMK scroll sink
+// truncates to int8 and WRAPS (not saturates), so an un-clamped large step (a
+// bunched fast scroll, or the first coast tick after a hard flick) would jump the
+// opposite direction. Callers keep the un-emitted remainder in their accumulator,
+// so clamping never loses scroll distance.
+#define IQS5XX_WHEEL_CLAMP(s) ((s) > 127 ? 127 : ((s) < -127 ? -127 : (s)))
+
+// Effective scroll divisor for a per-cycle speed magnitude (sensor units). Computed
+// in int32 so an aggressively tuned scroll-accel-k cannot wrap the subtrahend, and
+// so passing INT16_MIN cannot overflow the magnitude; the result saturates to
+// [scroll_min_div, scroll_base_div] and is always >= 1.
+static inline int16_t iqs5xx_accel_div(const struct iqs5xx_config *config, int32_t mag) {
+    if (mag < 0) {
+        mag = -mag;
+    }
+    int32_t sub = ((uint32_t)config->scroll_accel_k * (uint32_t)mag) >> config->scroll_accel_shift;
+    int32_t d = (int32_t)config->scroll_base_div - sub;
+    if (d < (int32_t)config->scroll_min_div) {
+        d = (int32_t)config->scroll_min_div;
+    }
+    if (d < 1) {
+        d = 1;
+    }
+    return (int16_t)d;
+}
+
 // --- Scroll inertia (fling) --------------------------------------------------
 // After a fast two-finger scroll lifts off, keep emitting decaying wheel detents
 // from a timer so content "coasts" like a precision touchpad. The handler does NO
@@ -120,9 +146,11 @@ static void iqs5xx_momentum_work_handler(struct k_work *work) {
     }
 
     // Decay the coasting velocity (Q8 detents/tick). Integer divide truncates
-    // toward zero, which only shortens the tail slightly -- harmless.
-    data->fling_vy =
-        (data->fling_vy * (int32_t)config->fling_decay_num) / (int32_t)config->fling_decay_den;
+    // toward zero, which only shortens the tail slightly -- harmless. Guard the
+    // denominator: a misconfigured fling-decay-den = 0 would divide-by-zero, which
+    // on this Cortex-M4 (DIV_0_TRP on by default) is a fatal UsageFault.
+    int32_t decay_den = config->fling_decay_den ? (int32_t)config->fling_decay_den : 1;
+    data->fling_vy = (data->fling_vy * (int32_t)config->fling_decay_num) / decay_den;
 
     int32_t vmag = data->fling_vy < 0 ? -data->fling_vy : data->fling_vy;
     if (vmag < (int32_t)config->fling_stop) {
@@ -134,9 +162,10 @@ static void iqs5xx_momentum_work_handler(struct k_work *work) {
     }
 
     // Accumulate Q8 detents and emit whole steps. Division truncates toward zero so
-    // the remainder keeps the correct sign for both scroll directions.
+    // the remainder keeps the correct sign for both scroll directions; the step is
+    // clamped to the HID int8 range with the leftover kept in fling_acc_y.
     data->fling_acc_y += data->fling_vy;
-    int32_t steps = data->fling_acc_y / 256;
+    int32_t steps = IQS5XX_WHEEL_CLAMP(data->fling_acc_y / 256);
     if (steps != 0) {
         data->fling_acc_y -= steps * 256;
         input_report_rel(dev, INPUT_REL_WHEEL, (int)steps, true, K_FOREVER);
@@ -157,19 +186,13 @@ static void iqs5xx_maybe_start_fling(const struct device *dev) {
     }
 
     int16_t v = data->vy_ema; // signed post-flip velocity
-    int16_t vmag = v < 0 ? -v : v;
-    if (vmag < (int16_t)config->fling_min) {
+    int32_t vmag = v < 0 ? -(int32_t)v : v;
+    if (vmag < (int32_t)config->fling_min) {
         return; // lifted too slowly: no coast
     }
 
-    int16_t eff_div = (int16_t)config->scroll_base_div -
-                      (int16_t)(((uint32_t)config->scroll_accel_k * vmag) >> config->scroll_accel_shift);
-    if (eff_div < (int16_t)config->scroll_min_div) {
-        eff_div = (int16_t)config->scroll_min_div;
-    }
-    if (eff_div < 1) {
-        eff_div = 1;
-    }
+    // Reproduce the accelerated detent rate the finger had at lift.
+    int16_t eff_div = iqs5xx_accel_div(config, v);
 
     // Q8 detents per tick = (v / eff_div) << 8, sign preserved.
     data->fling_vy = ((int32_t)v << 8) / eff_div;
@@ -221,6 +244,15 @@ static void iqs5xx_work_handler(struct k_work *work) {
     // Handle reset indication.
     if (sys_info_0 & IQS5XX_SHOW_RESET) {
         LOG_INF("Device reset detected");
+        // The gesture context is meaningless across a device reset: drop any
+        // in-flight coast and stale scroll/velocity state so a leftover vy_ema
+        // cannot seed a phantom coast on the first post-reset cycle.
+        iqs5xx_cancel_fling(data);
+        data->scroll_active = false;
+        data->scroll_x_acc = 0;
+        data->scroll_y_acc = 0;
+        data->vx_ema = 0;
+        data->vy_ema = 0;
         // Acknowledge reset.
         iqs5xx_write_reg8(dev, IQS5XX_SYSTEM_CONTROL_0, IQS5XX_ACK_RESET);
         goto end_comm;
@@ -342,10 +374,6 @@ static void iqs5xx_work_handler(struct k_work *work) {
         // the old fine feel while a fast flick emits many more detents. At |rel| == 0
         // eff_div == base_div, i.e. identical to the old linear behaviour. All knobs
         // are DT props (see azoteq,iqs5xx-common.yaml).
-        const int16_t base_div = config->scroll_base_div;
-        const int16_t min_div = config->scroll_min_div;
-        const uint16_t accel_k = config->scroll_accel_k;
-        const uint8_t accel_shift = config->scroll_accel_shift;
         const uint8_t ema_shift = config->scroll_ema_shift;
 
         // Only one scrolling direction is valid at a time.
@@ -357,19 +385,12 @@ static void iqs5xx_work_handler(struct k_work *work) {
                 rel_x *= -1;
             }
             data->vx_ema += (rel_x - data->vx_ema) >> ema_shift;
-            int16_t inst = rel_x < 0 ? -rel_x : rel_x;
-            int16_t eff_div = base_div - (int16_t)(((uint32_t)accel_k * inst) >> accel_shift);
-            if (eff_div < min_div) {
-                eff_div = min_div;
-            }
-            if (eff_div < 1) {
-                eff_div = 1;
-            }
+            int16_t eff_div = iqs5xx_accel_div(config, rel_x);
             data->scroll_x_acc += rel_x;
-            if (abs(data->scroll_x_acc) >= eff_div) {
-                input_report_rel(dev, INPUT_REL_HWHEEL, data->scroll_x_acc / eff_div, true,
-                                K_FOREVER);
-                data->scroll_x_acc %= eff_div;
+            int32_t step = IQS5XX_WHEEL_CLAMP(data->scroll_x_acc / eff_div);
+            if (step != 0) {
+                input_report_rel(dev, INPUT_REL_HWHEEL, (int)step, true, K_FOREVER);
+                data->scroll_x_acc -= step * eff_div;
             }
             goto end_comm;
         }
@@ -378,19 +399,12 @@ static void iqs5xx_work_handler(struct k_work *work) {
                 rel_y *= -1;
             }
             data->vy_ema += (rel_y - data->vy_ema) >> ema_shift;
-            int16_t inst = rel_y < 0 ? -rel_y : rel_y;
-            int16_t eff_div = base_div - (int16_t)(((uint32_t)accel_k * inst) >> accel_shift);
-            if (eff_div < min_div) {
-                eff_div = min_div;
-            }
-            if (eff_div < 1) {
-                eff_div = 1;
-            }
+            int16_t eff_div = iqs5xx_accel_div(config, rel_y);
             data->scroll_y_acc += rel_y;
-            if (abs(data->scroll_y_acc) >= eff_div) {
-                input_report_rel(dev, INPUT_REL_WHEEL, data->scroll_y_acc / eff_div, true,
-                                 K_FOREVER);
-                data->scroll_y_acc %= eff_div;
+            int32_t step = IQS5XX_WHEEL_CLAMP(data->scroll_y_acc / eff_div);
+            if (step != 0) {
+                input_report_rel(dev, INPUT_REL_WHEEL, (int)step, true, K_FOREVER);
+                data->scroll_y_acc -= step * eff_div;
             }
 
             goto end_comm;
