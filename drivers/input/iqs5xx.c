@@ -201,6 +201,44 @@ static void iqs5xx_maybe_start_fling(const struct device *dev) {
     k_work_schedule_for_queue(&iqs5xx_workq, &data->momentum_work, K_MSEC(config->fling_tick_ms));
 }
 
+// --- Touchpad recovery after a power-cycle (deep-sleep wake) ------------------
+// Deep sleep runs zmk_pm_suspend_devices() -> suspends EXT_POWER -> cuts the touchpad's
+// switched-VCC rail, then System OFF. Wake is a full chip reset, so the driver re-inits
+// while the chip is still doing its power-on ATI settle and NACKs I2C. A fixed post-reset
+// delay is unreliable (the settle time is marginal), which left the pad dead until a manual
+// reset. So: (a) setup polls until the chip ACKs before configuring, and (b) the work
+// handler re-inits the chip if it goes persistently unreachable at runtime.
+#define IQS5XX_READY_POLL_MS 20
+#define IQS5XX_READY_TRIES 30    // ~600 ms max for the chip to answer after power-on
+#define IQS5XX_IO_FAIL_RECOVER 5 // consecutive runtime I2C failures before a re-init
+
+static int iqs5xx_setup_device(const struct device *dev);
+
+// Poll a benign read until the chip ACKs (it NACKs while powering up / running ATI).
+static int iqs5xx_wait_for_ready(const struct device *dev) {
+    uint8_t v;
+    for (int i = 0; i < IQS5XX_READY_TRIES; i++) {
+        if (iqs5xx_read_reg8(dev, IQS5XX_SYSTEM_INFO_0, &v) == 0) {
+            return 0;
+        }
+        k_msleep(IQS5XX_READY_POLL_MS);
+    }
+    return -ETIMEDOUT;
+}
+
+// Full recovery: pulse RESET (clean power-on-reset) then reconfigure. Runs on the
+// touchpad work queue, so it may block briefly (only when the chip is already dead).
+static int iqs5xx_recover(const struct device *dev) {
+    const struct iqs5xx_config *config = dev->config;
+    if (config->reset_gpio.port) {
+        gpio_pin_set_dt(&config->reset_gpio, 1); // assert (active-low)
+        k_msleep(1);
+        gpio_pin_set_dt(&config->reset_gpio, 0); // release
+        k_msleep(10);
+    }
+    return iqs5xx_setup_device(dev); // setup waits for the chip, then configures
+}
+
 static void iqs5xx_work_handler(struct k_work *work) {
     struct iqs5xx_data *data = CONTAINER_OF(work, struct iqs5xx_data, work);
     const struct device *dev = data->dev;
@@ -211,9 +249,21 @@ static void iqs5xx_work_handler(struct k_work *work) {
     // Read system info registers.
     ret = iqs5xx_read_reg8(dev, IQS5XX_SYSTEM_INFO_0, &sys_info_0);
     if (ret < 0) {
-        LOG_ERR("Failed to read system info 0: %d", ret);
+        // The chip drops off the bus after a deep-sleep power-cycle (rail cut + cold
+        // re-init). If it stays unreachable, re-initialize it (reset + reconfigure)
+        // instead of spamming errors forever until a manual reset.
+        if (++data->io_fail_count >= IQS5XX_IO_FAIL_RECOVER) {
+            data->io_fail_count = 0;
+            LOG_WRN("Touchpad unreachable; re-initializing");
+            if (iqs5xx_recover(dev) == 0) {
+                LOG_INF("Touchpad recovered");
+            }
+        } else {
+            LOG_ERR("Failed to read system info 0: %d", ret);
+        }
         goto end_comm;
     }
+    data->io_fail_count = 0;
 
     ret = iqs5xx_read_reg8(dev, IQS5XX_SYSTEM_INFO_1, &sys_info_1);
     if (ret < 0) {
@@ -459,6 +509,15 @@ static void iqs5xx_rdy_handler(const struct device *port, struct gpio_callback *
 static int iqs5xx_setup_device(const struct device *dev) {
     const struct iqs5xx_config *config = dev->config;
     int ret;
+
+    // After a power-cycle (cold boot or deep-sleep wake) the chip NACKs I2C until its
+    // power-on ATI completes; poll until it answers before configuring, instead of
+    // relying on a single fixed delay that is sometimes too short (-> dead touchpad).
+    ret = iqs5xx_wait_for_ready(dev);
+    if (ret < 0) {
+        LOG_ERR("Touchpad not responding on I2C: %d", ret);
+        return ret;
+    }
 
     // Enable event mode and trackpad events.
     ret = iqs5xx_write_reg8(dev, IQS5XX_SYSTEM_CONFIG_1,

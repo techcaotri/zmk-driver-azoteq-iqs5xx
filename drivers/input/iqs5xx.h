@@ -163,6 +163,8 @@ struct iqs5xx_data {
     struct k_work_delayable button_release_work;
     // TODO: Pack flags into a bitfield to save space.
     bool initialized;
+    // Consecutive runtime I2C read failures; drives the deep-sleep-wake auto-recovery.
+    uint8_t io_fail_count;
     // Flag to indicate if the button was pressed in a previous cycle.
     uint8_t buttons_pressed;
     bool active_hold;
