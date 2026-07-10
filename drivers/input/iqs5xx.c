@@ -436,9 +436,14 @@ static void iqs5xx_work_handler(struct k_work *work) {
         }
         if (abs(data->zoom_acc) >= zoom_div) {
             int16_t step = IQS5XX_WHEEL_CLAMP(data->zoom_acc / zoom_div);
-            // +ve rel_x -> Ctrl+wheel-up (zoom in); flip host-side or via the sign
-            // here if your pinch direction feels inverted.
-            input_report_rel(dev, INPUT_REL_WHEEL, step, true, K_FOREVER);
+            // Emit on the HORIZONTAL wheel so the central's zip_scroll_transform (XY_SWAP)
+            // delivers it to the host as a VERTICAL wheel -- this pad is rotated 90°, so the
+            // working vertical *scroll* also emits REL_HWHEEL (see the scroll branch) and the
+            // transform un-rotates it. Zoom is only "Ctrl + *vertical* wheel": emitting REL_WHEEL
+            // here reached the host as *horizontal* scroll, which Chrome ignores and Qt mis-signs.
+            // Direction: negated so pinch-OUT (spread) zooms the way the user expects; drop the
+            // minus here to swap it back if a future pad orientation inverts the feel.
+            input_report_rel(dev, INPUT_REL_HWHEEL, -step, true, K_FOREVER);
             data->zoom_acc -= step * zoom_div;
         }
         goto end_comm;
