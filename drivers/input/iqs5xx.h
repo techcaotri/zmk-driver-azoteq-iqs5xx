@@ -121,6 +121,7 @@ struct iqs5xx_config {
     bool press_and_hold;
     bool two_finger_tap;
     bool zoom;            // enable on-chip two-finger zoom (pinch) gesture
+    uint16_t zoom_div;    // accumulated zoom-delta units per emitted wheel step (larger = slower)
     bool three_finger_swipe;              // enable driver-side 3-finger swipe-up
     uint16_t three_finger_swipe_threshold; // accumulated units to trigger
     uint16_t press_and_hold_time;
@@ -185,6 +186,8 @@ struct iqs5xx_data {
     int32_t fling_acc_y; // Q8 detent accumulator toward the next whole wheel step
     // Zoom: button-5 modifier currently held while pinch-zoom is active.
     bool zoom_active;
+    // Pinch-zoom delta accumulator (rel_x while ZOOM active) -> wheel steps.
+    int16_t zoom_acc;
     // Three-finger swipe: accumulated vertical movement and one-shot latch.
     int16_t swipe3_acc_y;
     bool swipe3_latched;

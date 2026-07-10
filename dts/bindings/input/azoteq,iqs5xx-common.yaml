@@ -32,6 +32,15 @@ properties:
       delta, so a host that maps button 5 -> Ctrl turns pinch into Ctrl+scroll
       (zoom in/out).
 
+  zoom-div:
+    type: int
+    default: 16
+    description: |
+      Accumulated zoom-delta units (sensor RelativeX while ZOOM is active) per emitted
+      wheel step. The per-cycle delta is small (single digits), so the driver
+      accumulates it and emits one Ctrl+wheel step every zoom-div units. Larger =
+      slower zoom; smaller = faster. Tune on hardware.
+
   three-finger-swipe:
     type: boolean
     description: |

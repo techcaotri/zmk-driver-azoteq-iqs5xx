@@ -340,6 +340,7 @@ static void iqs5xx_work_handler(struct k_work *work) {
         // Pinch-zoom just ended: release the held button-5 (Ctrl) modifier.
         input_report_key(dev, INPUT_BTN_4, 0, true, K_FOREVER);
         data->zoom_active = false;
+        data->zoom_acc = 0;
     }
     if (num_fingers != 3) {
         // Three-finger swipe ended (or never started): reset its accumulator/latch.
@@ -406,17 +407,22 @@ static void iqs5xx_work_handler(struct k_work *work) {
         }
 
         // The IQS5xx reports the zoom delta (change in finger separation) in the
-        // RelativeX register while ZOOM is active. Verify via logging (guide 9.2);
-        // if it lives elsewhere on your part, read that register instead.
-        const int16_t ZOOM_DIV = 8;   // tune: larger = slower zoom
-        int16_t step = 0;
-        if (rel_x >= ZOOM_DIV) {
-            step = 1;    // zoom in  (Ctrl + wheel up)
-        } else if (rel_x <= -ZOOM_DIV) {
-            step = -1;   // zoom out (Ctrl + wheel down)
+        // RelativeX register while ZOOM is active. The per-cycle delta is small
+        // (single digits on this part), so ACCUMULATE it and emit a wheel step every
+        // zoom-div units -- a per-cycle magnitude threshold never fired here, so no
+        // wheel was emitted and zoom did nothing. Larger zoom-div = slower zoom.
+        int16_t zoom_div = config->zoom_div;
+        if (zoom_div < 1) {
+            zoom_div = 1;
         }
-
-        input_report_rel(dev, INPUT_REL_WHEEL, step, true, K_FOREVER);
+        data->zoom_acc += rel_x;
+        if (abs(data->zoom_acc) >= zoom_div) {
+            int16_t step = IQS5XX_WHEEL_CLAMP(data->zoom_acc / zoom_div);
+            // +ve rel_x -> Ctrl+wheel-up (zoom in); flip host-side or via the sign
+            // here if your pinch direction feels inverted.
+            input_report_rel(dev, INPUT_REL_WHEEL, step, true, K_FOREVER);
+            data->zoom_acc -= step * zoom_div;
+        }
         goto end_comm;
     } else if (scroll) {
         // Two-finger scroll with velocity-based acceleration. The effective divisor
@@ -703,6 +709,7 @@ static int iqs5xx_init(const struct device *dev) {
         .press_and_hold = DT_INST_PROP(n, press_and_hold),                                         \
         .two_finger_tap = DT_INST_PROP(n, two_finger_tap),                                         \
         .zoom = DT_INST_PROP(n, zoom),                                                             \
+        .zoom_div = DT_INST_PROP_OR(n, zoom_div, 16),                                              \
         .three_finger_swipe = DT_INST_PROP(n, three_finger_swipe),                                 \
         .three_finger_swipe_threshold = DT_INST_PROP(n, three_finger_swipe_threshold),             \
         .scroll = DT_INST_PROP(n, scroll),                                                         \
