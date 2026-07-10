@@ -336,8 +336,19 @@ static void iqs5xx_work_handler(struct k_work *work) {
         data->vx_ema = 0;
         data->vy_ema = 0;
     }
-    if (!zoom && data->zoom_active) {
-        // Pinch-zoom just ended: release the held button-5 (Ctrl) modifier.
+    // Zoom is "sticky": the chip pulses the ZOOM gesture-event bit only intermittently
+    // during a pinch (set one cycle, clear the next), so latch a session for the whole
+    // 2-finger gesture instead of treating each clear bit as zoom-end. The old code
+    // released the button-5 (Ctrl) proxy and zeroed the delta accumulator on every clear
+    // bit, so Ctrl flickered and the accumulator never reached the threshold -> no zoom.
+    // Press button 5 once on entry; release when the fingers lift.
+    if (zoom && !data->zoom_active) {
+        input_report_key(dev, INPUT_BTN_4, 1, false, K_FOREVER);
+        data->zoom_active = true;
+    } else if (data->zoom_active && num_fingers < 2) {
+        // End the session ONLY when the fingers actually lift -- NOT on a momentary
+        // scroll classification or a cleared ZOOM bit, which fragmented the session and
+        // made the Ctrl proxy (btn5) flicker so the host never held Ctrl with the wheel.
         input_report_key(dev, INPUT_BTN_4, 0, true, K_FOREVER);
         data->zoom_active = false;
         data->zoom_acc = 0;
@@ -362,7 +373,7 @@ static void iqs5xx_work_handler(struct k_work *work) {
     bool hold_released = !(gesture_events_0 & IQS5XX_PRESS_AND_HOLD) && data->active_hold;
 
     int16_t rel_x = 0, rel_y = 0;
-    if (tp_movement || scroll || zoom) {
+    if (tp_movement || scroll || zoom || data->zoom_active) {
         ret = iqs5xx_read_reg16(dev, IQS5XX_REL_X, (uint16_t *)&rel_x);
         if (ret < 0) {
             LOG_ERR("Failed to read relative X: %d", ret);
@@ -398,14 +409,13 @@ static void iqs5xx_work_handler(struct k_work *work) {
 
         // Schedule release after 100ms.
         k_work_schedule(&data->button_release_work, K_MSEC(100));
-    } else if (zoom) {
-        // Pinch-zoom: hold mouse button 5 (host maps it to Left-Ctrl) and emit
-        // wheel steps from the zoom delta -> Ctrl + scroll = zoom in/out.
-        if (!data->zoom_active) {
-            input_report_key(dev, INPUT_BTN_4, 1, false, K_FOREVER);
-            data->zoom_active = true;
-        }
-
+    } else if (data->zoom_active) {
+        // Pinch-zoom session (latched above): button 5 (host maps it to Left-Ctrl) is
+        // already held; emit wheel steps from the zoom delta -> Ctrl + scroll = zoom.
+        // Runs for the whole 2-finger gesture, including the cycles where the chip's
+        // ZOOM event bit is momentarily clear (that is why this gates on zoom_active,
+        // not the raw `zoom` bit).
+        //
         // The IQS5xx reports the zoom delta (change in finger separation) in the
         // RelativeX register while ZOOM is active. The per-cycle delta is small
         // (single digits on this part), so ACCUMULATE it and emit a wheel step every
@@ -415,7 +425,15 @@ static void iqs5xx_work_handler(struct k_work *work) {
         if (zoom_div < 1) {
             zoom_div = 1;
         }
-        data->zoom_acc += rel_x;
+        // Accumulate the zoom delta ONLY on cycles where the chip actually reports ZOOM
+        // (RelativeX holds the finger-separation change then). On the intervening
+        // no-gesture cycles RelativeX is cursor-like movement of the tracked point, not
+        // zoom -- accumulating it diluted and partly cancelled the real signal, so a full
+        // pinch barely crossed one wheel step. btn5/Ctrl still stays held for the whole
+        // session (latched above); only the delta integration is gated on the raw bit.
+        if (zoom) {
+            data->zoom_acc += rel_x;
+        }
         if (abs(data->zoom_acc) >= zoom_div) {
             int16_t step = IQS5XX_WHEEL_CLAMP(data->zoom_acc / zoom_div);
             // +ve rel_x -> Ctrl+wheel-up (zoom in); flip host-side or via the sign
