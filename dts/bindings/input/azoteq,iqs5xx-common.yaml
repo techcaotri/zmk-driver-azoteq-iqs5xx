@@ -53,6 +53,23 @@ properties:
     default: 80
     description: "Accumulated upward movement (sensor units) required to trigger the three-finger swipe."
 
+  two-finger-double-tap:
+    type: boolean
+    description: |
+      Enable the two-finger DOUBLE-TAP -> "show Activities" gesture. Two two-finger taps within
+      two-finger-double-tap-window-ms pulse mouse button 4 (INPUT_BTN_3) once; map it (natively via a
+      zmk,input-processor-behaviors node -> &kp LGUI, or host-side to Super) to open the GNOME
+      Activities overview. A SINGLE two-finger tap stays a right click. Because it keys off the chip's
+      TWO_FINGER_TAP event -- mutually exclusive with SCROLL and ZOOM -- it can never fire during a
+      two-finger scroll or a pinch-zoom.
+
+  two-finger-double-tap-window-ms:
+    type: int
+    default: 250
+    description: |
+      Maximum time in milliseconds between the two two-finger taps for the double-tap to register
+      (tune 200-300: lower = fewer accidental double-right-click misfires; higher = easier to land).
+
   scroll:
     type: boolean
     description: "Register and report scroll gestures, both vertical and horizontal scroll is supported"

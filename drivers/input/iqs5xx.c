@@ -78,6 +78,19 @@ static void iqs5xx_button_release_work_handler(struct k_work *work) {
     }
 }
 
+// Option 1 deferred two-finger-tap right-click: scheduled on the first 2-finger tap and fired here
+// only if the double-tap window expired with no second tap (a real single two-finger tap). A
+// second tap cancels this work and emits "show Activities" (Super) instead, so a double-tap never
+// presses a mouse button -- which is what lets GNOME open the overview.
+static void iqs5xx_two_finger_tap_work_handler(struct k_work *work) {
+    struct k_work_delayable *dwork = k_work_delayable_from_work(work);
+    struct iqs5xx_data *data = CONTAINER_OF(dwork, struct iqs5xx_data, two_finger_tap_work);
+    data->last_two_finger_tap_ms = 0;
+    input_report_key(data->dev, INPUT_BTN_1, 1, true, K_FOREVER); // right-click press
+    data->buttons_pressed |= BIT(INPUT_BTN_1 - INPUT_BTN_0);
+    k_work_schedule(&data->button_release_work, K_MSEC(100));     // auto-release like a normal tap
+}
+
 // Dedicated, low-priority work queue for the touchpad's blocking I2C reads. During hard
 // finger movement, RDY fires during every read cycle, so the read work re-queues itself
 // back-to-back. On the shared system work queue that monopolizes it and starves the BLE
@@ -364,9 +377,39 @@ static void iqs5xx_work_handler(struct k_work *work) {
     if (gesture_events_0 & IQS5XX_SINGLE_TAP) {
         button_pressed = true;
         button_code = INPUT_BTN_0;
-    } else if (gesture_events_1 & IQS5XX_TWO_FINGER_TAP) {
+    } else if ((gesture_events_1 & IQS5XX_TWO_FINGER_TAP) && !config->two_finger_double_tap) {
+        // Immediate right-click only when the double-tap gesture is OFF. When ON, the two-finger-tap
+        // right-click is DEFERRED (see the two_finger_double_tap block below) so a second tap can
+        // turn it into "show Activities" (Super) with no mouse button held.
         button_pressed = true;
         button_code = INPUT_BTN_1;
+    }
+
+    // Two-finger DOUBLE-TAP -> "show Activities". A single two-finger tap stays a right click
+    // (handled by the button_pressed path above); this only ADDS a one-shot pulse of INPUT_BTN_3 on
+    // the SECOND tap within the window, which the central maps natively to &kp LGUI (Super). It keys
+    // off the chip's TWO_FINGER_TAP bit -- mutually exclusive with SCROLL/ZOOM -- so it can never
+    // fire during a two-finger scroll or a pinch. The timestamp is the whole state machine: a tap
+    // inside the window fires and disarms (last=0); a tap outside it (or the first tap) re-arms.
+    // Two-finger double-tap -> "show Activities" (Option 1: the two-finger-tap right-click is
+    // DEFERRED so a double-tap emits ONLY Super). First tap: arm + schedule the deferred right-click.
+    // Second tap within the window: cancel that right-click and emit the Super carrier (INPUT_BTN_3
+    // -> &kp LGUI on the central) alone -- no mouse button held, so GNOME opens the overview.
+    if (config->two_finger_double_tap && (gesture_events_1 & IQS5XX_TWO_FINGER_TAP)) {
+        int64_t now = k_uptime_get();
+        if (data->last_two_finger_tap_ms != 0 &&
+            (now - data->last_two_finger_tap_ms) <= config->two_finger_double_tap_window_ms) {
+            // Second tap within the window: cancel the deferred right-click and emit Super only.
+            k_work_cancel_delayable(&data->two_finger_tap_work);
+            data->last_two_finger_tap_ms = 0;
+            input_report_key(dev, INPUT_BTN_3, 1, false, K_FOREVER);
+            input_report_key(dev, INPUT_BTN_3, 0, true, K_FOREVER);
+            goto end_comm;
+        }
+        // First tap: arm the window and defer the single-tap right-click.
+        data->last_two_finger_tap_ms = now;
+        k_work_reschedule(&data->two_finger_tap_work,
+                          K_MSEC(config->two_finger_double_tap_window_ms));
     }
 
     bool hold_became_active = (gesture_events_0 & IQS5XX_PRESS_AND_HOLD) && !data->active_hold;
@@ -650,6 +693,7 @@ static int iqs5xx_init(const struct device *dev) {
     data->dev = dev;
     k_work_init(&data->work, iqs5xx_work_handler);
     k_work_init_delayable(&data->button_release_work, iqs5xx_button_release_work_handler);
+    k_work_init_delayable(&data->two_finger_tap_work, iqs5xx_two_finger_tap_work_handler);
     k_work_init_delayable(&data->momentum_work, iqs5xx_momentum_work_handler);
 
     // Start the dedicated touchpad work queue once (shared across instances) so its blocking
@@ -735,6 +779,8 @@ static int iqs5xx_init(const struct device *dev) {
         .zoom_div = DT_INST_PROP_OR(n, zoom_div, 16),                                              \
         .three_finger_swipe = DT_INST_PROP(n, three_finger_swipe),                                 \
         .three_finger_swipe_threshold = DT_INST_PROP(n, three_finger_swipe_threshold),             \
+        .two_finger_double_tap = DT_INST_PROP(n, two_finger_double_tap),                           \
+        .two_finger_double_tap_window_ms = DT_INST_PROP_OR(n, two_finger_double_tap_window_ms, 250),\
         .scroll = DT_INST_PROP(n, scroll),                                                         \
         .natural_scroll_x = DT_INST_PROP(n, natural_scroll_x),                                     \
         .natural_scroll_y = DT_INST_PROP(n, natural_scroll_y),                                     \

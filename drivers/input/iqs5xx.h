@@ -124,6 +124,8 @@ struct iqs5xx_config {
     uint16_t zoom_div;    // accumulated zoom-delta units per emitted wheel step (larger = slower)
     bool three_finger_swipe;              // enable driver-side 3-finger swipe-up
     uint16_t three_finger_swipe_threshold; // accumulated units to trigger
+    bool two_finger_double_tap;               // enable 2-finger double-tap -> Activities (Super)
+    uint16_t two_finger_double_tap_window_ms; // max ms between the two taps
     uint16_t press_and_hold_time;
 
     // Scrolling configuration.
@@ -191,4 +193,10 @@ struct iqs5xx_data {
     // Three-finger swipe: accumulated vertical movement and one-shot latch.
     int16_t swipe3_acc_y;
     bool swipe3_latched;
+    // Two-finger double-tap -> Activities: k_uptime (ms) of the last 2-finger tap; 0 = disarmed.
+    int64_t last_two_finger_tap_ms;
+    // Deferred single two-finger-tap right-click (Option 1): armed on the first 2-finger tap and
+    // fired after the double-tap window if no second tap arrives, so a double-tap emits ONLY Super
+    // (no mouse button held -- a held button makes GNOME ignore Super, so Activities won't open).
+    struct k_work_delayable two_finger_tap_work;
 };
