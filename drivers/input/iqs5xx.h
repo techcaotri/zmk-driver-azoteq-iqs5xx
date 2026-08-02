@@ -42,6 +42,23 @@
 #define IQS5XX_TOUCH_EVENT BIT(6)
 #define IQS5XX_PROX_EVENT BIT(7)
 
+// Power-mode registers (report rates in ms, mode timeouts). Addresses are the
+// IQS5xx-B000 / IQS550 datasheet-typical values and MUST be verified by read-back
+// on this exact part before they are used for tuning (enable
+// CONFIG_INPUT_AZOTEQ_IQS5XX_DUMP_POWER_REGS to log them at init). The driver
+// currently leaves ALL of these at their power-on default; they are the main
+// battery lever for the right/peripheral half. See
+// docs/Brainstorming_Eyelash_Corne_Touchpad_Battery_Usage.md.
+#define IQS5XX_ACTIVE_REPORT_RATE 0x057A      // 2 bytes, ms
+#define IQS5XX_IDLE_TOUCH_REPORT_RATE 0x057C  // 2 bytes, ms
+#define IQS5XX_IDLE_REPORT_RATE 0x057E        // 2 bytes, ms
+#define IQS5XX_LP1_REPORT_RATE 0x0580         // 2 bytes, ms
+#define IQS5XX_LP2_REPORT_RATE 0x0582         // 2 bytes, ms
+#define IQS5XX_ACTIVE_MODE_TIMEOUT 0x0584     // 2 bytes
+#define IQS5XX_IDLE_TOUCH_MODE_TIMEOUT 0x0586 // 2 bytes
+#define IQS5XX_IDLE_MODE_TIMEOUT 0x0588       // 2 bytes
+#define IQS5XX_LP1_MODE_TIMEOUT 0x058A        // 2 bytes
+
 // Filter settings register.
 #define IQS5XX_FILTER_SETTINGS 0x0632
 // Filter settings bits.

@@ -29,4 +29,15 @@ config INPUT_AZOTEQ_IQS5XX_NATURAL_SCROLL
       because Zephyr processes the devicetree before Kconfig, so a .dts cannot
       read CONFIG_* symbols.
 
+config INPUT_AZOTEQ_IQS5XX_DUMP_POWER_REGS
+    bool "Dump IQS5xx power-mode registers at init (diagnostic)"
+    default n
+    help
+      When y, the driver reads and logs (LOG_INF) the chip's report-rate and
+      mode-timeout registers once during setup, so their actual power-on defaults
+      can be confirmed before they are tuned for battery. Requires a log backend
+      to be visible: RTT on the peripheral (SWD probe), or a throwaway USB-logging
+      build of the right half (build ... -b eyelash_corne_right -l). Leave n for
+      production. See docs/Brainstorming_Eyelash_Corne_Touchpad_Battery_Usage.md.
+
 endif # INPUT_AZOTEQ_IQS5XX

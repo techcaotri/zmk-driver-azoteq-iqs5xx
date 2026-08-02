@@ -578,6 +578,42 @@ static void iqs5xx_rdy_handler(const struct device *port, struct gpio_callback *
     k_work_submit_to_queue(&iqs5xx_workq, &data->work);
 }
 
+#if IS_ENABLED(CONFIG_INPUT_AZOTEQ_IQS5XX_DUMP_POWER_REGS)
+// Diagnostic (default off). Read and log the chip's power-mode registers once at
+// setup so their ACTUAL power-on defaults become known facts before any battery
+// tuning. The addresses are datasheet-typical (see iqs5xx.h) and confirming them is
+// exactly the point. Needs a log backend to be visible: RTT on the peripheral, or a
+// throwaway USB-logging build (e.g. ... -b eyelash_corne_right -l). See
+// docs/Brainstorming_Eyelash_Corne_Touchpad_Battery_Usage.md, open questions 1-2.
+static void iqs5xx_dump_power_regs(const struct device *dev) {
+    uint16_t v;
+#define IQS5XX_DUMP16(addr, label)                                                                  \
+    if (iqs5xx_read_reg16(dev, (addr), &v) == 0) {                                                  \
+        LOG_INF("  0x%04X %-22s = %5u", (addr), (label), v);                                        \
+    } else {                                                                                       \
+        LOG_WRN("  0x%04X %-22s read FAILED", (addr), (label));                                     \
+    }
+    LOG_INF("IQS5xx power-mode regs (confirm defaults; addrs datasheet-typical, VERIFY):");
+    IQS5XX_DUMP16(IQS5XX_ACTIVE_REPORT_RATE, "ActiveReportRate ms");
+    IQS5XX_DUMP16(IQS5XX_IDLE_TOUCH_REPORT_RATE, "IdleTouchReportRate ms");
+    IQS5XX_DUMP16(IQS5XX_IDLE_REPORT_RATE, "IdleReportRate ms");
+    IQS5XX_DUMP16(IQS5XX_LP1_REPORT_RATE, "LP1ReportRate ms");
+    IQS5XX_DUMP16(IQS5XX_LP2_REPORT_RATE, "LP2ReportRate ms");
+    IQS5XX_DUMP16(IQS5XX_ACTIVE_MODE_TIMEOUT, "ActiveModeTimeout");
+    IQS5XX_DUMP16(IQS5XX_IDLE_TOUCH_MODE_TIMEOUT, "IdleTouchModeTimeout");
+    IQS5XX_DUMP16(IQS5XX_IDLE_MODE_TIMEOUT, "IdleModeTimeout");
+    IQS5XX_DUMP16(IQS5XX_LP1_MODE_TIMEOUT, "LP1ModeTimeout");
+#undef IQS5XX_DUMP16
+    uint8_t sc0 = 0, sc1 = 0;
+    if (iqs5xx_read_reg8(dev, IQS5XX_SYSTEM_CONFIG_0, &sc0) == 0 &&
+        iqs5xx_read_reg8(dev, IQS5XX_SYSTEM_CONFIG_1, &sc1) == 0) {
+        LOG_INF("  0x058E SYSTEM_CONFIG_0        = 0x%02X (MANUAL_CTRL=%d REATI=%d ALP_REATI=%d)", sc0,
+                !!(sc0 & IQS5XX_MANUAL_CONTROL), !!(sc0 & IQS5XX_REATI), !!(sc0 & IQS5XX_ALP_REATI));
+        LOG_INF("  0x058F SYSTEM_CONFIG_1        = 0x%02X", sc1);
+    }
+}
+#endif // CONFIG_INPUT_AZOTEQ_IQS5XX_DUMP_POWER_REGS
+
 static int iqs5xx_setup_device(const struct device *dev) {
     const struct iqs5xx_config *config = dev->config;
     int ret;
@@ -669,6 +705,12 @@ static int iqs5xx_setup_device(const struct device *dev) {
         LOG_ERR("Failed to configure system: %d", ret);
         return ret;
     }
+
+#if IS_ENABLED(CONFIG_INPUT_AZOTEQ_IQS5XX_DUMP_POWER_REGS)
+    // Log the (unconfigured) power-mode registers so their real defaults are known
+    // before tuning them for battery. Still inside the open comm window.
+    iqs5xx_dump_power_regs(dev);
+#endif
 
     // End communication window.
     ret = iqs5xx_end_comm_window(dev);
